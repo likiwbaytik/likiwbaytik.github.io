@@ -1,10 +1,10 @@
-const CACHE_NAME = 'liki-w-baytik-v14';
+const CACHE_NAME = 'liki-w-baytik-v16';
 const CORE_ASSETS = [
   './',
   './index.html',
-  './manifest.json?v=14',
-  './icon-192.png?v=14',
-  './icon-512.png?v=14'
+  './manifest.json?v=16',
+  './icon-192.png?v=16',
+  './icon-512.png?v=16'
 ];
 
 self.addEventListener('install', (event) => {
