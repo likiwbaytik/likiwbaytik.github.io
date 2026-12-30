@@ -1,10 +1,10 @@
-const CACHE_NAME = 'liki-w-baytik-v13';
+const CACHE_NAME = 'liki-w-baytik-v21';
 const CORE_ASSETS = [
   './',
   './index.html',
-  './manifest.json',
-  './icon-192.png',
-  './icon-512.png'
+  './manifest.json?v=20',
+  './icon-192.png?v=20',
+  './icon-512.png?v=20'
 ];
 
 self.addEventListener('install', (event) => {
@@ -26,15 +26,15 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
 
-  if (req.mode === 'navigate' || url.pathname.endsWith('.html')) {
+  if (req.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname.endsWith('.json')) {
     event.respondWith(
       fetch(req)
         .then((res) => {
           const copy = res.clone();
-          caches.open(CACHE_NAME).then((c) => c.put('./index.html', copy));
+          caches.open(CACHE_NAME).then((c) => c.put(req, copy));
           return res;
         })
-        .catch(() => caches.match('./index.html'))
+        .catch(() => caches.match(req).then((m) => m || caches.match('./index.html')))
     );
     return;
   }
