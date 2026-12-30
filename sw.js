@@ -1,4 +1,4 @@
-const CACHE_NAME = 'liki-w-baytik-v21';
+const CACHE_NAME = 'liki-w-baytik-v22';
 const CORE_ASSETS = [
   './',
   './index.html',

@@ -3136,6 +3136,7 @@
         if (usr) {
           usr.pass = newPass;
           safeSave('liki_users_v2', state.users);
+          if (typeof fbSaveUser === 'function') fbSaveUser(usr);
         }
       }
       const loginEmail = tok.email;
@@ -3209,7 +3210,8 @@
 
       const found = state.users.find((u) => (u.identifier.toLowerCase() === id) && u.pass === pass);
       if (found) {
-        state.currentUser = { id: found.id, name: found.name, email: found.identifier, role: 'customer' };
+        if (typeof fbSaveUser === 'function') fbSaveUser(found);
+        state.currentUser = { id: found.id, name: found.name, email: found.identifier, role: 'customer', phone: found.phone || '', gov: found.gov || '', address: found.address || '' };
         safeSave('liki_session_v2', state.currentUser);
         document.getElementById('authOverlay').classList.add('hidden');
         e.target.reset();
@@ -3243,7 +3245,7 @@
       const newUser = { id: `usr-${Date.now()}`, name, identifier, pass, role: 'customer', phone: '', gov: '', address: '', createdAt: new Date().toLocaleDateString('ar-EG'), createdAtMs: Date.now() };
       state.users.push(newUser);
       safeSave('liki_users_v2', state.users);
-      if (typeof window.__fbSyncUsers === 'function') window.__fbSyncUsers();
+      if (typeof fbSaveUser === 'function') fbSaveUser(newUser);
       state.currentUser = { id: newUser.id, name: newUser.name, email: newUser.identifier, role: 'customer', phone: '', gov: '', address: '' };
       safeSave('liki_session_v2', state.currentUser);
       document.getElementById('authOverlay').classList.add('hidden');
@@ -4577,7 +4579,7 @@
         return;
       }
 
-      // Attach inline Web App Manifest when no external manifest.json?v=21 is linked
+      // Attach inline Web App Manifest when no external manifest.json?v=22 is linked
       try {
         if (!document.querySelector('link[rel="manifest"]')) {
           const manifestObj = {
@@ -4677,8 +4679,7 @@
         liki_categories_v1: 'categories',
         liki_slides_v2: 'slides',
         liki_products_v2: 'products',
-        liki_bundles_v1: 'bundles',
-        liki_users_v2: 'users'
+        liki_bundles_v1: 'bundles'
       };
       const docName = map[key];
       if (!docName) return;
@@ -4693,11 +4694,29 @@
       } catch {}
     };
 
-    window.__fbSyncUsers = function() {
+    function fbSaveUser(userObj) {
+      if (!fbDb || !userObj || !userObj.id) return;
+      try {
+        const clean = { ...userObj, updatedAt: Date.now() };
+        fbDb.collection('users').doc(String(userObj.id)).set(clean, { merge: true }).catch(() => {});
+      } catch {}
+    }
+
+    function fbDeleteUser(userId) {
+      if (!fbDb || !userId) return;
+      try {
+        fbDb.collection('users').doc(String(userId)).delete().catch(() => {});
+      } catch {}
+    }
+
+    window.__fbSyncUsers = function(targetUser) {
       if (!fbDb || fbApplyingRemote) return;
       try {
-        const payload = { items: state.users, updatedAt: Date.now() };
-        fbDb.collection('config').doc('users').set(payload).catch(() => {});
+        if (targetUser && targetUser.id) {
+          fbSaveUser(targetUser);
+        } else if (Array.isArray(state.users)) {
+          state.users.forEach((u) => fbSaveUser(u));
+        }
       } catch {}
     };
 
@@ -4735,6 +4754,59 @@
         }, () => {
           setFbStatus(false, 'تحقق من قواعد Firestore');
         });
+
+        // Real-time Users collection sync (each user is its own doc — prevents overwrite!)
+        fbDb.collection('users').onSnapshot((snap) => {
+          const cloudUsers = [];
+          snap.forEach((doc) => {
+            const d = doc.data() || {};
+            if (!d.id) d.id = doc.id;
+            cloudUsers.push(d);
+          });
+          // Merge local-only users (e.g. registered before v22) into cloud without losing anyone
+          const cloudMap = new Map(cloudUsers.map((u) => [String(u.id), u]));
+          const localOnly = (Array.isArray(state.users) ? state.users : []).filter((u) => u && u.id && !cloudMap.has(String(u.id)));
+          if (localOnly.length) {
+            localOnly.forEach((u) => {
+              cloudMap.set(String(u.id), u);
+              fbSaveUser(u);
+            });
+          }
+          const merged = Array.from(cloudMap.values()).sort((a, b) => Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0));
+          fbApplyingRemote = true;
+          state.users = merged;
+          try { localStorage.setItem('liki_users_v2', JSON.stringify(state.users)); } catch {}
+          fbApplyingRemote = false;
+          if (state.currentUser && state.currentUser.role !== 'admin') {
+            const fresh = state.users.find((u) => u.id === state.currentUser.id);
+            if (fresh) {
+              state.currentUser = {
+                id: fresh.id,
+                name: fresh.name,
+                email: fresh.identifier,
+                role: 'customer',
+                phone: fresh.phone || '',
+                gov: fresh.gov || '',
+                address: fresh.address || ''
+              };
+              try { localStorage.setItem('liki_session_v2', JSON.stringify(state.currentUser)); } catch {}
+              renderAuthHeader();
+            }
+          }
+          if (!document.getElementById('adminOverlay').classList.contains('hidden')) {
+            renderAdminUsers();
+            renderAdminStats();
+          }
+        }, () => {});
+
+        // One-time migration read from legacy config/users array (if any existed in v21)
+        fbDb.collection('config').doc('users').get().then((doc) => {
+          if (!doc.exists) return;
+          const d = doc.data() || {};
+          if (Array.isArray(d.items) && d.items.length) {
+            d.items.forEach((u) => { if (u && u.id) fbSaveUser(u); });
+          }
+        }).catch(() => {});
 
         // Real-time Store Config sync
         const applyConfigDoc = (docName, handler) => {
@@ -4822,32 +4894,7 @@
             }
           }
         });
-        applyConfigDoc('users', (d) => {
-          if (Array.isArray(d.items)) {
-            state.users = d.items;
-            localStorage.setItem('liki_users_v2', JSON.stringify(state.users));
-            if (state.currentUser && state.currentUser.role !== 'admin') {
-              const fresh = state.users.find((u) => u.id === state.currentUser.id);
-              if (fresh) {
-                state.currentUser = {
-                  id: fresh.id,
-                  name: fresh.name,
-                  email: fresh.identifier,
-                  role: 'customer',
-                  phone: fresh.phone || '',
-                  gov: fresh.gov || '',
-                  address: fresh.address || ''
-                };
-                try { localStorage.setItem('liki_session_v2', JSON.stringify(state.currentUser)); } catch {}
-                renderAuthHeader();
-              }
-            }
-            if (!document.getElementById('adminOverlay').classList.contains('hidden')) {
-              renderAdminUsers();
-              renderAdminStats();
-            }
-          }
-        });
+        // Legacy config/users listener removed in v22 (users now sync via dedicated 'users' collection)
       } catch (err) {
         setFbStatus(false, 'وضع محلي فقط');
       }
@@ -4971,7 +5018,7 @@
       if (newPass) updated.pass = newPass;
       state.users[idx] = updated;
       safeSave('liki_users_v2', state.users);
-      if (typeof window.__fbSyncUsers === 'function') window.__fbSyncUsers();
+      if (typeof fbSaveUser === 'function') fbSaveUser(updated);
 
       state.currentUser = {
         id: updated.id,
@@ -5168,7 +5215,7 @@
         if (!confirm(`هل أنتِ متأكدة من حذف حساب «${u.name || u.identifier}» نهائياً؟`)) return;
         state.users = state.users.filter((x) => x.id !== uid);
         safeSave('liki_users_v2', state.users);
-        if (typeof window.__fbSyncUsers === 'function') window.__fbSyncUsers();
+        if (typeof fbDeleteUser === 'function') fbDeleteUser(uid);
         hideAdmUserForm();
         renderAdminUsers();
         renderAdminStats();
@@ -5200,7 +5247,7 @@
       if (newPass) updated.pass = newPass;
       state.users[idx] = updated;
       safeSave('liki_users_v2', state.users);
-      if (typeof window.__fbSyncUsers === 'function') window.__fbSyncUsers();
+      if (typeof fbSaveUser === 'function') fbSaveUser(updated);
       hideAdmUserForm();
       renderAdminUsers();
       showToast('تم تعديل بيانات المستخدم بنجاح');
