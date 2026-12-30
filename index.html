@@ -1257,8 +1257,12 @@
             <h3 class="font-black text-base text-[#3a1f2d]">إدارة حسابات العملاء</h3>
             <p class="text-xs text-[#7a5a69] mt-0.5">عرض كل المستخدمين المسجلين وتعديل بياناتهم أو تغيير كلمة المرور أو حذف الحساب.</p>
           </div>
-          <div class="flex items-center gap-2 w-full sm:w-auto">
-            <div class="relative flex-1 sm:w-64">
+          <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <button id="admImportUsersFromOrdersBtn" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#e94d8a] bg-[#fff5f8] hover:bg-[#fce4ee] text-[#c93471] text-xs font-extrabold shrink-0 transition">
+              <i data-lucide="user-plus" class="w-3.5 h-3.5"></i>
+              <span>سحب العملاء من الطلبات</span>
+            </button>
+            <div class="relative flex-1 min-w-[180px] sm:w-60">
               <i data-lucide="search" class="w-4 h-4 text-[#7a5a69] absolute right-3 top-1/2 -translate-y-1/2"></i>
               <input id="admUsersSearch" type="text" placeholder="ابحثي بالاسم أو الإيميل أو الهاتف..." class="w-full pr-9 pl-3 py-2 rounded-xl border border-[#f1c2d5] bg-[#fff5f8] text-xs font-bold focus:outline-none focus:border-[#e94d8a]">
             </div>
@@ -4579,7 +4583,7 @@
         return;
       }
 
-      // Attach inline Web App Manifest when no external manifest.json?v=22 is linked
+      // Attach inline Web App Manifest when no external manifest.json?v=23 is linked
       try {
         if (!document.querySelector('link[rel="manifest"]')) {
           const manifestObj = {
@@ -5166,6 +5170,7 @@
               <div class="flex flex-wrap items-center gap-2">
                 <span class="font-black text-sm text-[#3a1f2d]">${u.name || 'بدون اسم'}</span>
                 <span class="px-2 py-0.5 rounded-full bg-[#fce4ee] text-[#c93471] text-[10px] font-black">${ordersCount} طلب</span>
+                ${u.fromOrders ? `<span class="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold">من الطلبات</span>` : ``}
                 ${u.createdAt ? `<span class="text-[10px] text-[#7a5a69]">انضم: ${u.createdAt}</span>` : ''}
               </div>
               <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#5d3d4c] font-bold">
@@ -5184,6 +5189,79 @@
     }
 
     document.getElementById('admUsersSearch')?.addEventListener('input', renderAdminUsers);
+
+    document.getElementById('admImportUsersFromOrdersBtn')?.addEventListener('click', () => {
+      if (!Array.isArray(state.orders) || state.orders.length === 0) {
+        showToast('لا توجد طلبات مسجلة حالياً لسحب العملاء منها');
+        return;
+      }
+      let added = 0;
+      let updated = 0;
+      const toSave = [];
+      state.orders.forEach((o) => {
+        const email = String(o.customerEmail || '').trim();
+        const phone = String(o.phone || '').trim();
+        const normPhone = phone.replace(/\s+/g, '');
+        const emailLow = email.toLowerCase();
+        const name = String(o.customerName || '').trim();
+        if (!email && !normPhone && !name) return;
+
+        const existing = state.users.find((u) => {
+          if (o.userId && u.id === o.userId) return true;
+          const uIdLow = String(u.identifier || '').trim().toLowerCase();
+          const uPhoneNorm = String(u.phone || '').replace(/\s+/g, '');
+          if (emailLow && uIdLow === emailLow) return true;
+          if (normPhone && (uPhoneNorm === normPhone || uIdLow === normPhone)) return true;
+          return false;
+        });
+
+        if (existing) {
+          let changed = false;
+          if (!existing.name && name) { existing.name = name; changed = true; }
+          if (!existing.phone && phone) { existing.phone = phone; changed = true; }
+          if (!existing.gov && o.gov) { existing.gov = o.gov; changed = true; }
+          if (!existing.address && o.address) { existing.address = o.address; changed = true; }
+          if (changed) {
+            updated++;
+            toSave.push(existing);
+          }
+          return;
+        }
+
+        const identifier = email || phone || `guest-${o.id}`;
+        if (typeof isReservedAdminIdentifier === 'function' && isReservedAdminIdentifier(identifier)) return;
+        const safeKey = (emailLow || normPhone || String(o.id || Date.now())).replace(/[^a-z0-9]/gi, '').slice(0, 24) || String(Date.now());
+        const newUser = {
+          id: `usr-ord-${safeKey}`,
+          name: name || identifier,
+          identifier,
+          pass: '',
+          role: 'customer',
+          phone,
+          gov: o.gov || '',
+          address: o.address || '',
+          fromOrders: true,
+          createdAt: o.createdAt || new Date().toLocaleDateString('ar-EG'),
+          createdAtMs: Number(o.createdAtMs || Date.now())
+        };
+        state.users.push(newUser);
+        added++;
+        toSave.push(newUser);
+      });
+
+      if (added === 0 && updated === 0) {
+        showToast('كل العملاء الموجودين في الطلبات مضافون بالفعل');
+        return;
+      }
+      safeSave('liki_users_v2', state.users);
+      if (typeof fbSaveUser === 'function') {
+        toSave.forEach((u) => fbSaveUser(u));
+      }
+      renderAdminUsers();
+      renderAdminStats();
+      showToast(`تم سحب ${added} عميل جديد${updated ? ` وتحديث ${updated} عميل` : ''} من الطلبات!`);
+    });
+
 
     const hideAdmUserForm = () => {
       document.getElementById('admUserForm')?.classList.add('hidden');
